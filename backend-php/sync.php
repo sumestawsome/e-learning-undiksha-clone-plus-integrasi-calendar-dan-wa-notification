@@ -1,8 +1,11 @@
 <?php
 declare(strict_types=1);
 
+date_default_timezone_set('Asia/Makassar');
+
 $config = require __DIR__ . '/config.php';
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/greenapi.php';
 
 function buildMoodleUrl(array $config, string $wsfunction, array $params = []): string
 {
@@ -395,37 +398,119 @@ function runSync(array $config): array
             return $b['duedate'] <=> $a['duedate'];
         });
 
-        // Diff Checker
+        // Build preliminary DB so we have consistent #1, #2, #3 numbering for active undone tasks
         $seenSet = array_flip(array_map('intval', $prevDb['notifiedAssignmentIds'] ?? []));
-        $newAssignments = array_values(array_filter(
-            $enrichedAssignments,
-            static fn(array $a): bool => !isset($seenSet[(int) $a['id']])
-        ));
-
-        $notificationResults = [];
-        if (!$isInitialSync && count($newAssignments) > 0) {
-            foreach ($newAssignments as $newAssign) {
-                $notificationResults[] = [
-                    'assignmentId' => $newAssign['id'],
-                    'telegram' => sendTelegramNotification($config, $newAssign),
-                    'whatsapp' => sendWhatsAppNotification($config, $newAssign),
-                ];
-            }
-        }
-
-        foreach ($enrichedAssignments as $a) {
-            $seenSet[(int) $a['id']] = true;
-        }
+        $sentReminders = is_array($prevDb['sentReminders'] ?? null) ? $prevDb['sentReminders'] : [];
+        $lastDailyDigestDate = $prevDb['lastDailyDigestDate'] ?? null;
 
         $nextDb = [
             'lastSyncAt' => gmdate('c'),
             'syncStatus' => 'ok',
             'lastError' => null,
             'hiddenCourseIds' => $prevDb['hiddenCourseIds'] ?? [],
+            'completedAssignmentIds' => $prevDb['completedAssignmentIds'] ?? [],
+            'sentReminders' => $sentReminders,
+            'lastDailyDigestDate' => $lastDailyDigestDate,
             'courses' => $courses,
             'assignments' => $enrichedAssignments,
             'notifiedAssignmentIds' => array_keys($seenSet),
         ];
+
+        $orderedPending = getOrderedActivePendingAssignments($nextDb);
+        $groupId = (string) ($config['greenapi_group_id'] ?? '');
+        $notificationResults = [];
+        $reminderResults = [];
+
+        // 1. Diff Checker for newly discovered active undone assignments
+        foreach ($orderedPending as $assign) {
+            $aid = (int) $assign['id'];
+            if (!$isInitialSync && !isset($seenSet[$aid])) {
+                $no = $assign['orderNumber'];
+                $courseLabel = cleanCourseShortLabel($assign['courseName']);
+                $waText = implode("\n", [
+                    "🆕 *TUGAS BARU E-LEARNING (#{$no})*",
+                    "📚 *Matkul:* {$courseLabel}",
+                    "📝 *Tugas:* {$assign['name']}",
+                    '⏰ *Deadline:* ' . formatWitaFull((int) $assign['duedate']),
+                    '⏳ *Sisa Waktu:* ' . formatRemainingTime((int) $assign['duedate'], $nowSec),
+                    "🔗 *Link:* {$assign['url']}",
+                    '',
+                    "Ketik */detail {$no}* untuk instruksi atau */selesai {$no}* jika sudah dikerjakan.",
+                ]);
+
+                $notificationResults[] = [
+                    'assignmentId' => $aid,
+                    'greenapi' => $groupId !== '' ? sendGreenApiMessage($groupId, $waText, $config) : ['sent' => false, 'reason' => 'not_configured'],
+                    'telegram' => sendTelegramNotification($config, $assign),
+                    'whatsapp' => sendWhatsAppNotification($config, $assign),
+                ];
+            }
+            $seenSet[$aid] = true;
+        }
+        $nextDb['notifiedAssignmentIds'] = array_keys($seenSet);
+
+        // 2. Staged Deadline Reminders (H-7, H-5, H-3, H-2, H-1, H-12h, H-1h, H-30m)
+        $stages = [
+            'H-7'   => ['min' => 6 * 86400 + 12 * 3600, 'max' => 7 * 86400,         'label' => 'H-7 (7 Hari Lagi)'],
+            'H-5'   => ['min' => 4 * 86400 + 12 * 3600, 'max' => 5 * 86400,         'label' => 'H-5 (5 Hari Lagi)'],
+            'H-3'   => ['min' => 2 * 86400 + 12 * 3600, 'max' => 3 * 86400,         'label' => 'H-3 (3 Hari Lagi)'],
+            'H-2'   => ['min' => 1 * 86400 + 12 * 3600, 'max' => 2 * 86400,         'label' => 'H-2 (2 Hari Lagi)'],
+            'H-1'   => ['min' => 18 * 3600,             'max' => 24 * 3600,         'label' => 'H-1 (Besok)'],
+            'H-12h' => ['min' => 9 * 3600,              'max' => 12 * 3600,         'label' => '12 Jam Lagi'],
+            'H-1h'  => ['min' => 40 * 60,               'max' => 60 * 60,           'label' => '1 Jam Lagi'],
+            'H-30m' => ['min' => 10 * 60,               'max' => 30 * 60,           'label' => '30 Menit Lagi'],
+        ];
+
+        foreach ($orderedPending as $assign) {
+            $aid = (string) $assign['id'];
+            $due = (int) ($assign['duedate'] ?? 0);
+            if ($due <= 0) {
+                continue;
+            }
+            $diff = $due - $nowSec;
+            $alreadySent = is_array($sentReminders[$aid] ?? null) ? $sentReminders[$aid] : [];
+
+            foreach ($stages as $stageKey => $win) {
+                if ($diff >= $win['min'] && $diff <= $win['max'] && !in_array($stageKey, $alreadySent, true)) {
+                    $no = $assign['orderNumber'];
+                    $courseLabel = cleanCourseShortLabel($assign['courseName']);
+                    $msg = implode("\n", [
+                        "⏰ *PENGINGAT DEADLINE [{$win['label']}] — #{$no}*",
+                        "📚 *Matkul:* {$courseLabel}",
+                        "📝 *Tugas:* {$assign['name']}",
+                        '📅 *Deadline:* ' . formatWitaFull($due),
+                        '⏳ *Sisa Waktu:* ' . formatRemainingTime($due, $nowSec),
+                        "🔗 *Link:* {$assign['url']}",
+                        '',
+                        "Ketik */detail {$no}* atau */selesai {$no}*.",
+                    ]);
+
+                    if ($groupId !== '') {
+                        $sendRes = sendGreenApiMessage($groupId, $msg, $config);
+                        if ($sendRes['sent'] ?? false) {
+                            $alreadySent[] = $stageKey;
+                        }
+                        $reminderResults[] = [
+                            'assignmentId' => (int) $aid,
+                            'stage' => $stageKey,
+                            'result' => $sendRes,
+                        ];
+                    }
+                    break;
+                }
+            }
+
+            if (!empty($alreadySent)) {
+                $sentReminders[$aid] = array_values(array_unique($alreadySent));
+            }
+        }
+        $nextDb['sentReminders'] = $sentReminders;
+
+        // 3. Daily Digest at 12:00 - 12:25 WITA
+        $digestResult = maybeSendDailyDigest($config, $nextDb, false);
+        if (!empty($digestResult['sent'])) {
+            $nextDb['lastDailyDigestDate'] = date('Y-m-d');
+        }
 
         writeDb($dbPath, $nextDb);
 
@@ -435,8 +520,11 @@ function runSync(array $config): array
             'rawCoursesCount' => count($rawCourses),
             'coursesCount' => count($courses),
             'assignmentsCount' => count($enrichedAssignments),
-            'newAssignmentsCount' => $isInitialSync ? 0 : count($newAssignments),
+            'activePendingCount' => count($orderedPending),
+            'newAssignmentsCount' => $isInitialSync ? 0 : count($notificationResults),
             'notificationResults' => $notificationResults,
+            'reminderResults' => $reminderResults,
+            'dailyDigest' => $digestResult,
         ];
     } catch (Throwable $e) {
         $prevDb['syncStatus'] = 'error';
@@ -444,6 +532,70 @@ function runSync(array $config): array
         writeDb($dbPath, $prevDb);
         throw $e;
     }
+}
+
+function buildDailyDigestMessage(array $db): string
+{
+    $nowSec = time();
+    $ordered = getOrderedActivePendingAssignments($db);
+    $todayLabel = formatWitaFull($nowSec);
+
+    if (count($ordered) === 0) {
+        return implode("\n", [
+            '☀️ *REKAP HARIAN E-LEARNING (12:00 WITA)*',
+            "🗓️ {$todayLabel}",
+            '',
+            '✅ Semua tugas aktif sudah selesai/dicentang. Tidak ada tanggungan tugas saat ini!',
+        ]);
+    }
+
+    $lines = [
+        '☀️ *REKAP HARIAN E-LEARNING (12:00 WITA)*',
+        "🗓️ {$todayLabel}",
+        '📌 *Daftar Tugas Aktif Belum Selesai (' . count($ordered) . '):*',
+        '',
+    ];
+
+    foreach ($ordered as $a) {
+        $no = $a['orderNumber'];
+        $courseLabel = cleanCourseShortLabel($a['courseName']);
+        $lines[] = "*#{$no}* — {$a['name']}";
+        $lines[] = "   📚 {$courseLabel}";
+        $lines[] = '   ⏰ ' . formatWitaFull((int) $a['duedate']) . ' (' . formatRemainingTime((int) $a['duedate'], $nowSec) . ')';
+    }
+
+    $lines[] = '';
+    $lines[] = 'Ketik */detail <nomor>* untuk instruksi lengkap atau */selesai <nomor>* untuk menandai selesai.';
+
+    return implode("\n", $lines);
+}
+
+function maybeSendDailyDigest(array $config, array &$db, bool $force = false): array
+{
+    $today = date('Y-m-d');
+    $nowMinutes = ((int) date('H')) * 60 + (int) date('i');
+    $inWindow = ($nowMinutes >= 720 && $nowMinutes <= 745); // 12:00 - 12:25 WITA
+
+    if (!$force) {
+        if (!$inWindow) {
+            return ['sent' => false, 'reason' => 'outside_1200_wita_window'];
+        }
+        if (($db['lastDailyDigestDate'] ?? null) === $today) {
+            return ['sent' => false, 'reason' => 'already_sent_today'];
+        }
+    }
+
+    $groupId = (string) ($config['greenapi_group_id'] ?? '');
+    if ($groupId === '') {
+        return ['sent' => false, 'reason' => 'group_not_configured'];
+    }
+
+    $msg = buildDailyDigestMessage($db);
+    $res = sendGreenApiMessage($groupId, $msg, $config);
+    if (!empty($res['sent'])) {
+        $db['lastDailyDigestDate'] = $today;
+    }
+    return $res;
 }
 
 // Allow direct execution via CLI (e.g., cPanel Cron Job: php /path/to/backend-php/sync.php)

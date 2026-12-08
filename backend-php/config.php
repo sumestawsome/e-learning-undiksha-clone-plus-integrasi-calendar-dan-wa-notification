@@ -1,6 +1,8 @@
 <?php
 declare(strict_types=1);
 
+date_default_timezone_set('Asia/Makassar');
+
 /**
  * Simple zero-dependency .env parser for PHP 8+ (shared hosting friendly).
  */
@@ -81,5 +83,9 @@ return [
     'wa_webhook_url'       => envVal('WA_WEBHOOK_URL', 'https://api.fonnte.com/send'),
     'wa_api_token'         => envVal('WA_API_TOKEN'),
     'wa_target'            => envVal('WA_TARGET'),
+    'greenapi_url'         => rtrim(envVal('GREENAPI_URL'), '/'),
+    'greenapi_id_instance' => envVal('GREENAPI_ID_INSTANCE'),
+    'greenapi_api_token'   => envVal('GREENAPI_API_TOKEN'),
+    'greenapi_group_id'    => envVal('GREENAPI_GROUP_ID'),
     'db_path'              => __DIR__ . '/data/db.json',
 ];

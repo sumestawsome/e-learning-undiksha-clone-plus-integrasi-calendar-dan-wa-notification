@@ -29,3 +29,7 @@ export function fetchCourses() {
 export function triggerSync() {
   return apiFetch('/api/sync', { method: 'POST' });
 }
+
+export function toggleCompleteAssignment(assignmentId) {
+  return apiFetch(`/api/assignments/${assignmentId}/toggle-complete`, { method: 'POST' });
+}

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 $config = require __DIR__ . '/config.php';
 require_once __DIR__ . '/db.php';
+require_once __DIR__ . '/greenapi.php';
 require_once __DIR__ . '/sync.php';
 
 // CORS headers for localhost & Cloudflare Pages / custom domains
@@ -155,6 +156,31 @@ if ($method === 'POST' && preg_match('#^/api/courses/(\d+)/toggle-hide$#', $path
     requireBearerAuth($config);
     $courseId = (int) $matches[1];
     jsonResponse(toggleHideCourse($config['db_path'], $courseId));
+}
+
+if ($method === 'POST' && preg_match('#^/api/assignments/(\d+)/toggle-complete$#', $path, $matches)) {
+    requireBearerAuth($config);
+    $assignmentId = (int) $matches[1];
+    jsonResponse(toggleCompleteAssignment($config['db_path'], $assignmentId));
+}
+
+if ($method === 'POST' && $path === '/api/cron/daily-digest') {
+    requireBearerAuth($config);
+    $db = readDb($config['db_path']);
+    $res = maybeSendDailyDigest($config, $db, true);
+    if (!empty($res['sent'])) {
+        writeDb($config['db_path'], $db);
+    }
+    jsonResponse(['ok' => true, 'dailyDigest' => $res]);
+}
+
+if ($method === 'POST' && $path === '/api/webhook/greenapi') {
+    $rawBody = file_get_contents('php://input') ?: '';
+    $payload = json_decode($rawBody, true);
+    if (!is_array($payload)) {
+        jsonResponse(['ok' => false, 'error' => 'Invalid JSON payload'], 400);
+    }
+    jsonResponse(handleGreenApiWebhook($config, $payload));
 }
 
 if ($method === 'GET' && $path === '/api/assignments') {

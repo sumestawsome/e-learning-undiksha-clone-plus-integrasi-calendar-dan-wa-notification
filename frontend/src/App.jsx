@@ -9,7 +9,7 @@ import {
   RefreshCw,
   Search,
 } from 'lucide-react';
-import { fetchCourses, fetchDashboard, triggerSync } from './api.js';
+import { fetchCourses, fetchDashboard, toggleCompleteAssignment, triggerSync } from './api.js';
 import { InstructionModal } from './components/InstructionModal.jsx';
 import { cleanCourseTitle, formatCountdown, formatWitaDate } from './utils/time.js';
 
@@ -26,6 +26,7 @@ export default function App() {
   const [activeView, setActiveView] = useState('assignments'); // 'assignments' | 'courses'
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
+  const [togglingId, setTogglingId] = useState(null);
   const [error, setError] = useState('');
 
   const [selectedCourse, setSelectedCourse] = useState('all');
@@ -74,6 +75,20 @@ export default function App() {
       setError(`Gagal sinkronisasi: ${err.message}`);
     } finally {
       setSyncing(false);
+    }
+  }
+
+  async function handleToggleComplete(assignmentId) {
+    setTogglingId(assignmentId);
+    setError('');
+    try {
+      await toggleCompleteAssignment(assignmentId);
+      const dashData = await fetchDashboard();
+      setDashboard(dashData);
+    } catch (err) {
+      setError(`Gagal memperbarui status tugas: ${err.message}`);
+    } finally {
+      setTogglingId(null);
     }
   }
 
@@ -309,10 +324,11 @@ export default function App() {
                     const { code, title } = cleanCourseTitle(a.courseName);
                     const countdown = formatCountdown(a.duedate, nowMs);
 
+                    const isDone = Boolean(a.isDone || a.status === 'submitted');
                     const statusBadge =
                       a.status === 'submitted'
                         ? {
-                            text: 'Sudah Dikumpulkan',
+                            text: a.completedManually ? 'Dicentang Selesai' : 'Sudah Dikumpulkan',
                             cls: 'border-[#16A34A] bg-[#F0FDF4] text-[#15803D]',
                           }
                         : a.status === 'overdue'
@@ -328,10 +344,17 @@ export default function App() {
                     return (
                       <div
                         key={a.id}
-                        className="flex flex-col justify-between gap-4 p-4 transition-colors hover:bg-[#FAFAFA] md:flex-row md:items-center"
+                        className={`flex flex-col justify-between gap-4 p-4 transition-colors hover:bg-[#FAFAFA] md:flex-row md:items-center ${
+                          isDone ? 'bg-[#FAFAFA]/70' : ''
+                        }`}
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-2">
+                            {a.orderNumber != null && (
+                              <span className="border border-[#0A0A0A] bg-[#0A0A0A] px-2 py-0.5 text-[10px] font-bold tracking-wider text-white">
+                                #{a.orderNumber}
+                              </span>
+                            )}
                             <span
                               className={`border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${statusBadge.cls}`}
                             >
@@ -347,7 +370,11 @@ export default function App() {
                             </span>
                           </div>
 
-                          <h3 className="mt-2 text-sm font-bold text-[#0A0A0A] sm:text-base">
+                          <h3
+                            className={`mt-2 text-sm font-bold sm:text-base ${
+                              isDone ? 'text-neutral-500 line-through' : 'text-[#0A0A0A]'
+                            }`}
+                          >
                             {a.name}
                           </h3>
 
@@ -355,7 +382,7 @@ export default function App() {
                             <span>Deadline: {formatWitaDate(a.duedate)}</span>
                             <span
                               className={`font-bold ${
-                                a.status === 'submitted'
+                                isDone
                                   ? 'text-[#16A34A]'
                                   : countdown.expired
                                     ? 'text-[#DC2626]'
@@ -364,12 +391,32 @@ export default function App() {
                                       : 'text-[#0047FF]'
                               }`}
                             >
-                              {a.status === 'submitted' ? 'Selesai' : countdown.label}
+                              {isDone ? 'Selesai' : countdown.label}
                             </span>
                           </div>
                         </div>
 
                         <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          {a.submissionStatus !== 'submitted' && (
+                            <button
+                              onClick={() => handleToggleComplete(a.id)}
+                              disabled={togglingId === a.id}
+                              className={`inline-flex items-center gap-1.5 border px-3 py-2 text-xs font-semibold transition-colors disabled:opacity-50 ${
+                                a.completedManually
+                                  ? 'border-[#16A34A] bg-[#F0FDF4] text-[#15803D] hover:bg-[#DCFCE7]'
+                                  : 'border-[#0A0A0A] bg-white text-[#0A0A0A] hover:bg-[#0A0A0A] hover:text-white'
+                              }`}
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              <span>
+                                {togglingId === a.id
+                                  ? 'Menyimpan...'
+                                  : a.completedManually
+                                    ? 'Batalkan Selesai'
+                                    : 'Centang Selesai'}
+                              </span>
+                            </button>
+                          )}
                           <button
                             onClick={() => setPreviewAssignment(a)}
                             className="inline-flex items-center gap-1.5 border border-[#D4D4D8] bg-white px-3 py-2 text-xs font-semibold text-[#0A0A0A] hover:border-[#0A0A0A]"
