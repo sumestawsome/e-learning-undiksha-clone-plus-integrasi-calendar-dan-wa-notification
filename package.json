@@ -1,0 +1,15 @@
+{
+  "name": "e-learning-undiksha-2.0",
+  "version": "2.0.0",
+  "private": true,
+  "scripts": {
+    "recon": "node recon.mjs",
+    "dev:backend": "php -S localhost:8000 -t backend-php backend-php/index.php",
+    "sync:php": "php backend-php/sync.php",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build:frontend": "npm --prefix frontend run build"
+  },
+  "dependencies": {
+    "playwright": "^1.59.1"
+  }
+}

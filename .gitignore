@@ -1,0 +1,36 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Environment & Secrets
+.env
+**/.env
+.env.*
+**/.env.*
+!.env.example
+!**/.env.example
+
+# Archives (may contain .env)
+*.zip
+backend-php.zip
+
+# Reconnaissance & Session artifacts
+auth-state.json
+recon-output.log
+
+# Local database & storage
+*.db
+*.sqlite
+*.sqlite3
+backend/data/
+backend-php/data/
+
+# Build outputs
+dist/
+**/dist/
+.vite/
+**/vite.config.ts.timestamp-*
+
+# Logs
+*.log
+npm-debug.log*
